@@ -1328,6 +1328,14 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
                             <label class="block text-sm font-medium text-gray-700 mb-1">Emergency Contact Phone</label>
                             <input type="tel" id="editUserEmergencyPhone" maxlength="20" class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
                         </div>
+                        <div class="md:col-span-2">
+                            <label class="block text-sm font-medium text-gray-700 mb-1">New Password <span class="text-xs text-gray-400 font-normal">(leave blank to keep the current one)</span></label>
+                            <div class="relative">
+                                <input type="password" id="editUserPassword" autocomplete="new-password" minlength="8" maxlength="128" class="w-full px-3 py-2 pr-20 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent" placeholder="Set a new password for this user">
+                                <button type="button" onclick="toggleEditUserPasswordVisibility()" class="absolute inset-y-0 right-2 my-auto h-7 px-2 text-xs text-gray-500 hover:text-gray-700">Show</button>
+                            </div>
+                            <p class="mt-1 text-xs text-gray-500">Min 8 chars with upper, lower, digit, and symbol. The user will be required to change it on next login.</p>
+                        </div>
                         <div>
                             <label class="block text-sm font-medium text-gray-700 mb-1">Role</label>
                             <select id="editUserRole" required class="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-primary focus:border-transparent">
@@ -2145,6 +2153,18 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
         document.getElementById('editUserModal').classList.add('hidden');
         var f = document.getElementById('editUserForm');
         if (f) f.reset();
+        var pwd = document.getElementById('editUserPassword');
+        if (pwd) { pwd.value = ''; pwd.type = 'password'; }
+        var pwdBtn = document.querySelector('button[onclick="toggleEditUserPasswordVisibility()"]');
+        if (pwdBtn) pwdBtn.textContent = 'Show';
+    }
+
+    function toggleEditUserPasswordVisibility() {
+        var pwd = document.getElementById('editUserPassword');
+        var btn = document.querySelector('button[onclick="toggleEditUserPasswordVisibility()"]');
+        if (!pwd) return;
+        if (pwd.type === 'password') { pwd.type = 'text'; if (btn) btn.textContent = 'Hide'; }
+        else { pwd.type = 'password'; if (btn) btn.textContent = 'Show'; }
     }
 
     function editUser(userId) {
@@ -2205,6 +2225,21 @@ $calendar_appointments = get_all_appointments_for_calendar($conn);
         if (!roleEl.disabled) fd.append('user_type', roleEl.value);
         else fd.append('user_type', roleEl.value);
         fd.append('status', document.getElementById('editUserStatus').value);
+
+        var pwdEl = document.getElementById('editUserPassword');
+        var newPassword = pwdEl ? pwdEl.value : '';
+        if (newPassword !== '') {
+            // Client-side strength hint — the server enforces the real rules.
+            if (newPassword.length < 8
+                || !/[A-Z]/.test(newPassword)
+                || !/[a-z]/.test(newPassword)
+                || !/[0-9]/.test(newPassword)
+                || !/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/.test(newPassword)) {
+                notify('Password must be at least 8 chars with upper, lower, digit, and symbol.', 'error');
+                return;
+            }
+            fd.append('new_password', newPassword);
+        }
 
         fetch('admin-actions-secure.php', { method: 'POST', body: fd })
             .then(function(r){ return r.json(); })
