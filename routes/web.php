@@ -53,8 +53,11 @@ $router->group(['middleware' => [AuthMiddleware::class]], function ($router) {
         $router->post('/superadmin/users/toggle-status', [SuperadminController::class, 'toggleStatus']);
         $router->post('/superadmin/users/delete', [SuperadminController::class, 'deleteUser']);
         $router->post('/superadmin/users/{id}/update', [SuperadminController::class, 'updateUser']);
+        $router->post('/superadmin/users/{id}/reset-password', [SuperadminController::class, 'resetUserPassword']);
         $router->get('/superadmin/appointments', [SuperadminController::class, 'appointments']);
         $router->post('/superadmin/appointments/create', [SuperadminController::class, 'createAppointment']);
+        $router->post('/superadmin/appointments/{id}/edit', [SuperadminController::class, 'editAppointment']);
+        $router->post('/superadmin/appointments/{id}/cancel', [SuperadminController::class, 'cancelAppointment']);
         $router->get('/superadmin/children', [SuperadminController::class, 'children']);
         $router->post('/superadmin/children/create', [SuperadminController::class, 'createChild']);
         $router->get('/superadmin/parents', [SuperadminController::class, 'listParents']);
@@ -81,6 +84,8 @@ $router->group(['middleware' => [AuthMiddleware::class]], function ($router) {
         $router->get('/doctor/appointments', [DoctorController::class, 'appointments']);
         $router->get('/doctor/appointments/{id}', [DoctorController::class, 'appointmentDetails']);
         $router->post('/doctor/appointments/update-status', [DoctorController::class, 'updateAppointmentStatus']);
+        $router->post('/doctor/appointments/{id}/edit', [DoctorController::class, 'editAppointment']);
+        $router->post('/doctor/appointments/{id}/cancel', [DoctorController::class, 'cancelAppointment']);
         $router->get('/doctor/patients', [DoctorController::class, 'patients']);
         $router->get('/doctor/patients/{id}/records', [DoctorController::class, 'patientRecords']);
         $router->post('/doctor/consultation-notes', [DoctorController::class, 'createConsultationNote']);

@@ -430,6 +430,29 @@ class AppointmentService
             }
         }
 
+        // Notify admins + superadmins (in-app only) so they can see parent-driven
+        // reschedules and cancellations from their dashboards too. Only fire on
+        // events that change the schedule — skip "booked" since the admin can
+        // see new bookings live in the appointments list.
+        $broadcastEvents = ['rescheduled', 'cancelled', 'no_show'];
+        if (in_array($event, $broadcastEvents, true)) {
+            $staff = $this->db->fetchAll(
+                "SELECT id FROM users WHERE user_type IN ('ADMIN', 'SUPERADMIN') AND status = 'active'"
+            );
+            $staffMessage = "Parent updated appointment for {$patientName} with {$doctorName} on {$date} at {$time}: {$event}.";
+            foreach ($staff as $s) {
+                $this->notificationModel->createNotification(
+                    (int) $s['id'],
+                    $title,
+                    $staffMessage,
+                    'APPOINTMENT',
+                    'IN_APP',
+                    'appointment',
+                    $appointmentId
+                );
+            }
+        }
+
         // Notify doctor (in-app + email)
         if ($doctor) {
             $doctorMessage = "Appointment with {$patientName} on {$date} at {$time} has been {$event}.";

@@ -116,7 +116,8 @@ $roleBadgeColor = fn(string $r): string => match ($r) {
                                 <?php if ($isSelf): ?>
                                     <li><span class="dropdown-item-text text-muted small"><i class="bi bi-lock me-1"></i>You can't modify your own account</span></li>
                                 <?php else: ?>
-                                    <li><a class="dropdown-item" href="#" onclick="openEditModal(<?= $u['id'] ?>); return false;"><i class="bi bi-pencil me-2"></i>Edit</a></li>
+                                    <li><a class="dropdown-item" href="#" onclick="openEditModal(<?= $u['id'] ?>); return false;"><i class="bi bi-pencil me-2"></i>Edit profile</a></li>
+                                    <li><a class="dropdown-item" href="#" onclick="resetUserPassword(<?= $u['id'] ?>); return false;"><i class="bi bi-key me-2"></i>Reset password</a></li>
                                     <?php if ($u['status'] === 'active'): ?>
                                         <li><a class="dropdown-item" href="#" onclick="toggleStatus(<?= $u['id'] ?>, 'inactive'); return false;"><i class="bi bi-x-circle me-2"></i>Deactivate</a></li>
                                     <?php else: ?>
@@ -249,6 +250,29 @@ $roleBadgeColor = fn(string $r): string => match ($r) {
     </div>
 </div>
 
+<!-- Reset Password Result Modal -->
+<div class="modal fade" id="resetPasswordModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-key me-2"></i>Temporary Password</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <p>The user's password has been reset. A copy was emailed to them, but you can also share this temporary password directly. They will be required to change it on their next login.</p>
+                <div class="input-group">
+                    <input type="text" class="form-control" id="resetPasswordValue" readonly>
+                    <button class="btn btn-outline-secondary" type="button" onclick="copyTempPassword()"><i class="bi bi-clipboard"></i></button>
+                </div>
+                <small class="text-muted d-block mt-2">This password will not be shown again.</small>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-primary" data-bs-dismiss="modal">Done</button>
+            </div>
+        </div>
+    </div>
+</div>
+
 <?php ob_start(); ?>
 <script>
 function onRoleChange(select) {
@@ -268,6 +292,34 @@ async function toggleStatus(userId, status) {
         const result = await apiRequest('/superadmin/users/toggle-status', 'POST', { user_id: userId, status });
         if (result.success) { showToast(result.message, 'success'); setTimeout(() => location.reload(), 800); }
     });
+}
+
+async function resetUserPassword(userId) {
+    showConfirm('Reset this user\'s password? A temporary one will be generated and emailed to them.', async () => {
+        const result = await apiRequest(`/superadmin/users/${userId}/reset-password`, 'POST', {});
+        if (result.success) {
+            const tempPwd = (result.data && result.data.temporary_password) || '';
+            if (tempPwd) {
+                document.getElementById('resetPasswordValue').value = tempPwd;
+                new bootstrap.Modal(document.getElementById('resetPasswordModal')).show();
+            } else {
+                showToast(result.message || 'Password reset.', 'success');
+            }
+        }
+    });
+}
+
+function copyTempPassword() {
+    const input = document.getElementById('resetPasswordValue');
+    input.select();
+    input.setSelectionRange(0, 99999);
+    try {
+        navigator.clipboard.writeText(input.value);
+        showToast('Copied to clipboard.', 'success');
+    } catch (e) {
+        document.execCommand('copy');
+        showToast('Copied to clipboard.', 'success');
+    }
 }
 
 async function deleteUser(userId) {
