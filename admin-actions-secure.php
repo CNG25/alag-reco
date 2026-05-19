@@ -20,7 +20,7 @@ if (in_array(($_POST['action'] ?? ''), $user_management_actions, true) && $_SESS
 // Cross-account creation (children + appointments on behalf of any parent) is
 // elevated functionality that only SUPERADMIN should be able to perform from
 // the admin dashboard.
-$superadmin_only_actions = ['add_patient', 'create_appointment'];
+$superadmin_only_actions = ['add_patient', 'create_appointment', 'get_patient_summary'];
 if (in_array(($_POST['action'] ?? ''), $superadmin_only_actions, true) && $_SESSION['user_type'] !== 'SUPERADMIN') {
     echo json_encode(['success' => false, 'message' => 'Only Super Admins can perform this action.']);
     exit;
@@ -91,6 +91,9 @@ try {
             break;
         case 'create_appointment':
             handleCreateAppointment($conn);
+            break;
+        case 'get_patient_summary':
+            handleGetPatientSummary($conn);
             break;
         default:
             echo json_encode(['success' => false, 'message' => 'Unknown action: ' . $action]);
@@ -837,42 +840,77 @@ function handleUpdateAppointmentStatus($conn) {
         mysqli_stmt_bind_param($log, "iss", $user_id, $details, $ip);
         mysqli_stmt_execute($log);
 
-        // Notify the parent (and doctor for confirmations) — booking
-        // approved (CONFIRMED), rejected (CANCELLED), and other transitions.
+        // Notify the parent, the assigned doctor, and clinic staff (admins +
+        // superadmins) on every status transition so all parties see the
+        // appointment lifecycle: confirmed, rescheduled, completed, etc.
         if (function_exists('send_appointment_notification')) {
             $title = 'Appointment ' . strtolower($new_status);
             switch ($new_status) {
                 case 'CONFIRMED':
                     $title = 'Appointment approved';
                     $parent_msg = "Good news — your appointment booking on $when has been APPROVED and confirmed.";
+                    $doctor_msg = "Appointment on $when has been confirmed.";
+                    $staff_msg  = "Appointment #{$appointment_id} on $when was confirmed.";
                     break;
                 case 'CANCELLED':
                     if ($old_status === 'CANCELLATION_REQUESTED') {
                         $title = 'Cancellation approved';
                         $parent_msg = "Your cancellation request for the appointment on $when has been approved.";
+                        $doctor_msg = "A cancellation request was approved for the appointment on $when.";
+                        $staff_msg  = "Cancellation approved for appointment #{$appointment_id} on $when.";
                     } else {
                         $title = 'Appointment cancelled';
                         $parent_msg = "Your appointment on $when has been CANCELLED. If you did not request this, please contact the clinic.";
+                        $doctor_msg = "The appointment on $when has been cancelled.";
+                        $staff_msg  = "Appointment #{$appointment_id} on $when was cancelled.";
                     }
                     break;
                 case 'COMPLETED':
                     $title = 'Appointment completed';
                     $parent_msg = "The appointment on $when has been marked as completed. Thank you for visiting AlagApp Clinic.";
+                    $doctor_msg = "The appointment on $when has been marked completed.";
+                    $staff_msg  = "Appointment #{$appointment_id} on $when was completed.";
+                    break;
+                case 'IN_PROGRESS':
+                    $title = 'Appointment in progress';
+                    $parent_msg = "The appointment on $when is now in progress with the doctor.";
+                    $doctor_msg = "You have marked the appointment on $when as in progress.";
+                    $staff_msg  = "Appointment #{$appointment_id} on $when started.";
                     break;
                 case 'NO_SHOW':
                     $title = 'Appointment marked as no-show';
                     $parent_msg = "The appointment on $when was marked as a NO-SHOW. Please contact the clinic if this is incorrect.";
+                    $doctor_msg = "The appointment on $when was marked as a no-show.";
+                    $staff_msg  = "Appointment #{$appointment_id} on $when was marked NO_SHOW.";
+                    break;
+                case 'SCHEDULED':
+                    // Treat returning to SCHEDULED as a reschedule confirmation.
+                    $title = 'Appointment rescheduled';
+                    $parent_msg = "Your appointment is now rescheduled to $when. We'll see you then.";
+                    $doctor_msg = "An appointment on your schedule has been rescheduled to $when.";
+                    $staff_msg  = "Appointment #{$appointment_id} rescheduled to $when.";
                     break;
                 default:
                     $parent_msg = "Your appointment on $when is now: $new_status.";
                     if ($old_status === 'CANCELLATION_REQUESTED') {
                         $parent_msg = "Your cancellation request for the appointment on $when was reviewed; the appointment remains $new_status.";
                     }
+                    $doctor_msg = "Appointment on $when status changed to $new_status.";
+                    $staff_msg  = "Appointment #{$appointment_id} on $when: $old_status → $new_status.";
             }
-            if ($parent_id) send_appointment_notification($conn, $parent_id, $title, $parent_msg, $appointment_id);
-            if ($new_status === 'CONFIRMED' && $doctor_id) {
-                send_appointment_notification($conn, $doctor_id, 'Appointment confirmed',
-                    "Appointment on $when has been confirmed.", $appointment_id);
+            if ($parent_id) {
+                send_appointment_notification($conn, $parent_id, $title, $parent_msg, $appointment_id);
+            }
+            if ($doctor_id) {
+                send_appointment_notification($conn, $doctor_id, $title, $doctor_msg, $appointment_id);
+            }
+            // Fan out to clinic staff (admins + superadmins) — skip the
+            // current actor so they don't email themselves.
+            if (function_exists('get_admin_user_ids')) {
+                foreach (get_admin_user_ids($conn) as $aid) {
+                    if ((int) $aid === (int) $user_id) continue;
+                    send_appointment_notification($conn, (int) $aid, $title, $staff_msg, $appointment_id);
+                }
             }
         }
 
@@ -1226,5 +1264,166 @@ function handleCreateAppointment($conn) {
     }
 
     echo json_encode(['success' => true, 'message' => 'Appointment created successfully.']);
+}
+
+/**
+ * Return a single patient's full summary: profile, parent/guardian, appointments,
+ * vaccinations, recent consultations, and recent prescriptions. SuperAdmin only.
+ */
+function handleGetPatientSummary($conn) {
+    $patient_id = intval($_POST['patient_id'] ?? 0);
+    if ($patient_id <= 0) {
+        echo json_encode(['success' => false, 'message' => 'Invalid patient id']);
+        return;
+    }
+
+    // Patient + parent
+    $sql = "SELECT p.*, u.id AS parent_id, u.first_name AS parent_first_name,
+                   u.last_name AS parent_last_name, u.email AS parent_email,
+                   u.phone AS parent_phone
+            FROM patients p
+            JOIN users u ON u.id = p.parent_id
+            WHERE p.id = ?";
+    $stmt = mysqli_prepare($conn, $sql);
+    if (!$stmt) {
+        echo json_encode(['success' => false, 'message' => 'Database error.']);
+        return;
+    }
+    mysqli_stmt_bind_param($stmt, "i", $patient_id);
+    mysqli_stmt_execute($stmt);
+    $patient = mysqli_fetch_assoc(mysqli_stmt_get_result($stmt));
+    if (!$patient) {
+        echo json_encode(['success' => false, 'message' => 'Patient not found']);
+        return;
+    }
+
+    // Compute age in years
+    $age = null;
+    if (!empty($patient['date_of_birth']) && $patient['date_of_birth'] !== '0000-00-00') {
+        try {
+            $dob = new DateTime($patient['date_of_birth']);
+            $age = $dob->diff(new DateTime('today'))->y;
+        } catch (Exception $e) {
+            $age = null;
+        }
+    }
+
+    // Appointments — most recent 20
+    $appointments = [];
+    $stmt = mysqli_prepare(
+        $conn,
+        "SELECT a.id, a.appointment_date, a.appointment_time, a.type, a.status, a.reason,
+                d.first_name AS doctor_first_name, d.last_name AS doctor_last_name
+         FROM appointments a
+         LEFT JOIN users d ON d.id = a.doctor_id
+         WHERE a.patient_id = ?
+         ORDER BY a.appointment_date DESC, a.appointment_time DESC
+         LIMIT 20"
+    );
+    if ($stmt) {
+        mysqli_stmt_bind_param($stmt, "i", $patient_id);
+        mysqli_stmt_execute($stmt);
+        $res = mysqli_stmt_get_result($stmt);
+        while ($r = mysqli_fetch_assoc($res)) { $appointments[] = $r; }
+    }
+
+    // Vaccinations
+    $vaccinations = [];
+    $stmt = mysqli_prepare(
+        $conn,
+        "SELECT vr.vaccine_name, vr.dose_number, vr.total_doses, vr.administration_date,
+                vr.next_due_date, vr.status, vr.site, vr.notes,
+                u.first_name AS doctor_first_name, u.last_name AS doctor_last_name
+         FROM vaccination_records vr
+         LEFT JOIN users u ON u.id = vr.administered_by
+         WHERE vr.patient_id = ?
+         ORDER BY vr.administration_date DESC, vr.id DESC
+         LIMIT 25"
+    );
+    if ($stmt) {
+        mysqli_stmt_bind_param($stmt, "i", $patient_id);
+        mysqli_stmt_execute($stmt);
+        $res = mysqli_stmt_get_result($stmt);
+        while ($r = mysqli_fetch_assoc($res)) { $vaccinations[] = $r; }
+    }
+
+    // Consultations (best-effort: schema varies, so guard with a try/catch)
+    $consultations = [];
+    try {
+        $stmt = mysqli_prepare(
+            $conn,
+            "SELECT cn.id, cn.diagnosis, cn.notes, cn.created_at,
+                    u.first_name AS doctor_first_name, u.last_name AS doctor_last_name
+             FROM consultation_notes cn
+             LEFT JOIN users u ON u.id = cn.doctor_id
+             WHERE cn.patient_id = ?
+             ORDER BY cn.created_at DESC
+             LIMIT 10"
+        );
+        if ($stmt) {
+            mysqli_stmt_bind_param($stmt, "i", $patient_id);
+            mysqli_stmt_execute($stmt);
+            $res = mysqli_stmt_get_result($stmt);
+            while ($r = mysqli_fetch_assoc($res)) { $consultations[] = $r; }
+        }
+    } catch (Throwable $e) {
+        // Schema mismatch — return empty consultations rather than fail the modal.
+        error_log('handleGetPatientSummary consultations error: ' . $e->getMessage());
+    }
+
+    // Prescriptions (best-effort similarly)
+    $prescriptions = [];
+    try {
+        $stmt = mysqli_prepare(
+            $conn,
+            "SELECT pr.id, pr.diagnosis, pr.created_at,
+                    u.first_name AS doctor_first_name, u.last_name AS doctor_last_name
+             FROM prescriptions pr
+             LEFT JOIN users u ON u.id = pr.doctor_id
+             WHERE pr.patient_id = ?
+             ORDER BY pr.created_at DESC
+             LIMIT 10"
+        );
+        if ($stmt) {
+            mysqli_stmt_bind_param($stmt, "i", $patient_id);
+            mysqli_stmt_execute($stmt);
+            $res = mysqli_stmt_get_result($stmt);
+            while ($r = mysqli_fetch_assoc($res)) { $prescriptions[] = $r; }
+        }
+    } catch (Throwable $e) {
+        error_log('handleGetPatientSummary prescriptions error: ' . $e->getMessage());
+    }
+
+    echo json_encode([
+        'success' => true,
+        'data' => [
+            'patient' => [
+                'id' => (int) $patient['id'],
+                'first_name' => $patient['first_name'],
+                'last_name' => $patient['last_name'],
+                'date_of_birth' => $patient['date_of_birth'],
+                'age' => $age,
+                'gender' => $patient['gender'],
+                'blood_type' => $patient['blood_type'],
+                'height' => $patient['height'],
+                'weight' => $patient['weight'],
+                'allergies' => $patient['allergies'],
+                'medical_conditions' => $patient['medical_conditions'],
+                'special_notes' => $patient['special_notes'],
+                'created_at' => $patient['created_at'],
+            ],
+            'parent' => [
+                'id' => (int) $patient['parent_id'],
+                'first_name' => $patient['parent_first_name'],
+                'last_name' => $patient['parent_last_name'],
+                'email' => $patient['parent_email'],
+                'phone' => $patient['parent_phone'],
+            ],
+            'appointments' => $appointments,
+            'vaccinations' => $vaccinations,
+            'consultations' => $consultations,
+            'prescriptions' => $prescriptions,
+        ],
+    ]);
 }
 ?>
