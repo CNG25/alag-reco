@@ -150,6 +150,40 @@ class NotificationService
     }
 
     /**
+     * Send a temp-password email after a superadmin-triggered reset.
+     */
+    public function sendAdminPasswordReset(int $userId, string $email, string $firstName, string $tempPassword): void
+    {
+        $config = require dirname(__DIR__, 2) . '/config/app.php';
+        $loginUrl = $config['url'] . '/login';
+        $greeting = $firstName !== '' ? 'Hi ' . htmlspecialchars($firstName) . ',' : 'Hello,';
+
+        $body = "
+            <h2>Your Password Has Been Reset</h2>
+            <p>{$greeting}</p>
+            <p>An administrator has reset the password on your PediCare Clinic account. Use the temporary credentials below to log in, and you'll be asked to set a new password immediately.</p>
+            <div style='background:#f5f5f5;padding:15px;border-radius:5px;margin:20px 0;'>
+                <p><strong>Email:</strong> " . htmlspecialchars($email) . "</p>
+                <p><strong>Temporary Password:</strong> " . htmlspecialchars($tempPassword) . "</p>
+            </div>
+            <p style='text-align:center;margin:30px 0;'>
+                <a href='{$loginUrl}' style='background-color:#FF6B9A;color:white;padding:12px 30px;text-decoration:none;border-radius:5px;font-weight:bold;'>
+                    Log In
+                </a>
+            </p>
+            <p style='color:#777;font-size:13px;'>If you did not expect this change, please contact the clinic immediately.</p>
+        ";
+
+        $this->sendEmail($email, 'Your PediCare Password Has Been Reset', $body);
+        $this->sendInApp(
+            $userId,
+            'Password Reset by Administrator',
+            'Your account password was reset. Please log in with the new temporary password and set a new one.',
+            'SYSTEM'
+        );
+    }
+
+    /**
      * Send appointment reminder.
      */
     public function sendAppointmentReminder(int $appointmentId): void

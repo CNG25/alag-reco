@@ -185,6 +185,84 @@ class UserService
     }
 
     /**
+     * Reset a user's password (SUPERADMIN-only action).
+     *
+     * Generates a strong temporary password, persists the hash, flags the
+     * account so the user must change it on next login, and emails the
+     * new credentials. Returns the plaintext password so the superadmin
+     * can hand it to the user out-of-band if needed.
+     */
+    public function resetUserPassword(int $userId, int $superadminId): array
+    {
+        if ($userId === $superadminId) {
+            return ['success' => false, 'message' => "Use the change-password page to reset your own password."];
+        }
+
+        $target = $this->userModel->find($userId);
+        if (!$target) {
+            return ['success' => false, 'message' => 'User not found.'];
+        }
+
+        $tempPassword = $this->generateTemporaryPassword();
+
+        $this->userModel->updateById($userId, [
+            'password' => password_hash($tempPassword, PASSWORD_DEFAULT),
+            'password_reset_token' => null,
+            'password_reset_expires' => null,
+            'force_password_change' => 1,
+            'login_attempts' => 0,
+            'locked_until' => null,
+        ]);
+
+        $this->activityLog->log(
+            'PASSWORD_RESET_BY_SUPERADMIN',
+            $superadminId,
+            'user',
+            $userId,
+            "Password reset for {$target['email']} by superadmin"
+        );
+
+        if (!empty($target['email'])) {
+            $notificationService = new NotificationService();
+            $notificationService->sendAdminPasswordReset(
+                (int) $target['id'],
+                $target['email'],
+                $target['first_name'] ?? '',
+                $tempPassword
+            );
+        }
+
+        return [
+            'success' => true,
+            'message' => 'Password reset. The temporary password has been emailed to the user.',
+            'data' => ['temporary_password' => $tempPassword],
+        ];
+    }
+
+    /**
+     * Generate a strong temporary password (12 chars, mixed case, digit, symbol).
+     */
+    private function generateTemporaryPassword(): string
+    {
+        $upper = 'ABCDEFGHJKLMNPQRSTUVWXYZ';
+        $lower = 'abcdefghijkmnopqrstuvwxyz';
+        $digits = '23456789';
+        $special = '!@#$%^&*';
+
+        $password = $upper[random_int(0, strlen($upper) - 1)]
+            . $lower[random_int(0, strlen($lower) - 1)]
+            . $digits[random_int(0, strlen($digits) - 1)]
+            . $special[random_int(0, strlen($special) - 1)];
+
+        $all = $upper . $lower . $digits . $special;
+        for ($i = 0; $i < 8; $i++) {
+            $password .= $all[random_int(0, strlen($all) - 1)];
+        }
+
+        return str_shuffle($password);
+    }
+
+    /**
      * Delete a user (SUPERADMIN-only action). Doctors cannot be deleted here.
      */
     public function deleteUser(int $userId, int $superadminId): array

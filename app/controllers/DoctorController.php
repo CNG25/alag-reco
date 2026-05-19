@@ -93,6 +93,54 @@ class DoctorController extends Controller
     }
 
     /**
+     * Reschedule one of this doctor's own appointments.
+     */
+    public function editAppointment(string $id): void
+    {
+        $appointmentId = (int) $id;
+        $appointment = $this->appointmentService->getDetails($appointmentId);
+        if (!$appointment || (int) $appointment['doctor_id'] !== $this->userId()) {
+            Response::error('Appointment not found.', 404);
+            return;
+        }
+
+        $validation = $this->validate([
+            'appointment_date' => 'required|date',
+            'appointment_time' => 'required',
+        ]);
+
+        if (!empty($validation['errors'])) {
+            Response::validationError($validation['errors']);
+            return;
+        }
+
+        $data = array_merge($validation['data'], [
+            'type' => $this->input('type', $appointment['type']),
+            'reason' => $this->input('reason', $appointment['reason']),
+            'duration' => (int) $this->input('duration', (string) ($appointment['duration'] ?? 30)),
+        ]);
+
+        $result = $this->appointmentService->editAppointment($appointmentId, $data, $this->userId());
+        $result['success'] ? Response::success(null, $result['message']) : Response::error($result['message']);
+    }
+
+    /**
+     * Cancel one of this doctor's own appointments.
+     */
+    public function cancelAppointment(string $id): void
+    {
+        $appointmentId = (int) $id;
+        $appointment = $this->appointmentService->getDetails($appointmentId);
+        if (!$appointment || (int) $appointment['doctor_id'] !== $this->userId()) {
+            Response::error('Appointment not found.', 404);
+            return;
+        }
+        $reason = $this->input('reason', 'Cancelled by doctor');
+        $result = $this->appointmentService->updateStatus($appointmentId, 'CANCELLED', $this->userId(), $reason);
+        $result['success'] ? Response::success(null, $result['message']) : Response::error($result['message']);
+    }
+
+    /**
      * Get patient medical records.
      */
     public function patientRecords(string $patientId): void

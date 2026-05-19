@@ -232,6 +232,58 @@ class SuperadminController extends Controller
     }
 
     /**
+     * Reset a user's password to a generated temporary one.
+     *
+     * The new password is emailed to the user and surfaced to the
+     * superadmin so they can pass it on out-of-band if needed.
+     */
+    public function resetUserPassword(int $id): void
+    {
+        $result = $this->userService->resetUserPassword($id, (int) $this->userId());
+        $result['success']
+            ? Response::success($result['data'] ?? null, $result['message'])
+            : Response::error($result['message']);
+    }
+
+    /**
+     * Reschedule an appointment from the superadmin view.
+     */
+    public function editAppointment(int $id): void
+    {
+        $validation = $this->validate([
+            'appointment_date' => 'required|date',
+            'appointment_time' => 'required',
+        ]);
+
+        if (!empty($validation['errors'])) {
+            Response::validationError($validation['errors']);
+            return;
+        }
+
+        $data = array_merge($validation['data'], [
+            'type' => $this->input('type'),
+            'reason' => $this->input('reason'),
+            'duration' => $this->input('duration') ? (int) $this->input('duration') : null,
+        ]);
+        $data = array_filter($data, fn($v) => $v !== null && $v !== '');
+
+        $appointmentService = new \App\Services\AppointmentService();
+        $result = $appointmentService->editAppointment($id, $data, (int) $this->userId());
+        $result['success'] ? Response::success(null, $result['message']) : Response::error($result['message']);
+    }
+
+    /**
+     * Cancel an appointment from the superadmin view.
+     */
+    public function cancelAppointment(int $id): void
+    {
+        $reason = $this->input('reason', 'Cancelled by superadmin');
+        $appointmentService = new \App\Services\AppointmentService();
+        $result = $appointmentService->updateStatus($id, 'CANCELLED', (int) $this->userId(), $reason);
+        $result['success'] ? Response::success(null, $result['message']) : Response::error($result['message']);
+    }
+
+    /**
      * Show superadmin appointments page — same controls as the admin
      * booking flow but reachable under the superadmin sidebar.
      */

@@ -79,7 +79,7 @@ $sidebarNav = '
                     <thead><tr><th>Time</th><th>Patient</th><th>Age</th><th>Type</th><th>Status</th><th>Actions</th></tr></thead>
                     <tbody>
                     <?php foreach ($todayAppointments as $apt): ?>
-                    <tr>
+                    <tr data-appt='<?= htmlspecialchars(json_encode($apt, JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_TAG | JSON_HEX_AMP | JSON_UNESCAPED_UNICODE), ENT_QUOTES, 'UTF-8') ?>'>
                         <td><strong><?= date('g:i A', strtotime($apt['appointment_time'])) ?></strong></td>
                         <td><?= htmlspecialchars($apt['patient_first_name'] . ' ' . $apt['patient_last_name']) ?></td>
                         <td><?= !empty($apt['patient_dob']) ? (int)((time() - strtotime($apt['patient_dob'])) / 31557600) . 'y' : '-' ?></td>
@@ -96,6 +96,10 @@ $sidebarNav = '
                                     <button class="btn btn-outline-primary" onclick="updateStatus(<?= $apt['id'] ?>, 'IN_PROGRESS')" title="Start"><i class="bi bi-play"></i></button>
                                 <?php elseif ($apt['status'] === 'IN_PROGRESS'): ?>
                                     <button class="btn btn-outline-success" onclick="updateStatus(<?= $apt['id'] ?>, 'COMPLETED')" title="Complete"><i class="bi bi-check-lg"></i></button>
+                                <?php endif; ?>
+                                <?php if (in_array($apt['status'], ['SCHEDULED', 'CONFIRMED'], true)): ?>
+                                    <button class="btn btn-outline-secondary" onclick="openDoctorEditModal(<?= $apt['id'] ?>)" title="Reschedule"><i class="bi bi-pencil"></i></button>
+                                    <button class="btn btn-outline-danger" onclick="doctorCancelAppt(<?= $apt['id'] ?>)" title="Cancel"><i class="bi bi-x"></i></button>
                                 <?php endif; ?>
                                 <button class="btn btn-outline-info" onclick="openRecords(<?= $apt['patient_id'] ?>)" title="Records"><i class="bi bi-file-medical"></i></button>
                             </div>
@@ -115,6 +119,54 @@ $sidebarNav = '
         <div class="modal-content">
             <div class="modal-header"><h5 class="modal-title">Appointment Details</h5><button type="button" class="btn-close" data-bs-dismiss="modal"></button></div>
             <div class="modal-body" id="appointmentModalBody"><div class="skeleton" style="height:200px;"></div></div>
+        </div>
+    </div>
+</div>
+
+<!-- Reschedule Appointment Modal -->
+<div class="modal fade" id="doctorEditApptModal" tabindex="-1">
+    <div class="modal-dialog">
+        <div class="modal-content">
+            <div class="modal-header">
+                <h5 class="modal-title"><i class="bi bi-pencil me-2"></i>Reschedule Appointment</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal"></button>
+            </div>
+            <div class="modal-body">
+                <form id="doctorEditApptForm">
+                    <input type="hidden" id="doctorEditApptId">
+                    <div class="mb-3">
+                        <label class="form-label">Date</label>
+                        <input type="date" id="doctorEditApptDate" class="form-control" min="<?= date('Y-m-d') ?>" required>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Time</label>
+                        <input type="time" id="doctorEditApptTime" class="form-control" required>
+                    </div>
+                    <div class="row mb-3">
+                        <div class="col-7">
+                            <label class="form-label">Type</label>
+                            <select id="doctorEditApptType" class="form-select">
+                                <option value="CONSULTATION">Consultation</option>
+                                <option value="VACCINATION">Vaccination</option>
+                                <option value="CHECKUP">Checkup</option>
+                                <option value="FOLLOW_UP">Follow-up</option>
+                            </select>
+                        </div>
+                        <div class="col-5">
+                            <label class="form-label">Duration (min)</label>
+                            <input type="number" id="doctorEditApptDuration" class="form-control" min="15" step="15" value="30">
+                        </div>
+                    </div>
+                    <div class="mb-3">
+                        <label class="form-label">Reason</label>
+                        <textarea id="doctorEditApptReason" class="form-control" rows="2"></textarea>
+                    </div>
+                </form>
+            </div>
+            <div class="modal-footer">
+                <button class="btn btn-light" data-bs-dismiss="modal">Cancel</button>
+                <button class="btn btn-primary" onclick="submitDoctorEditAppt()">Save changes</button>
+            </div>
         </div>
     </div>
 </div>
@@ -162,6 +214,51 @@ async function showAppointmentDetails(id) {
             </div>
         </div>
     `;
+}
+
+function openDoctorEditModal(apptId) {
+    const row = [...document.querySelectorAll('tr[data-appt]')].find(r => {
+        try { return JSON.parse(r.dataset.appt).id == apptId; } catch (e) { return false; }
+    });
+    if (!row) { showToast('Could not load appointment.', 'error'); return; }
+    let a;
+    try { a = JSON.parse(row.dataset.appt); } catch (e) { showToast('Could not parse appointment.', 'error'); return; }
+
+    document.getElementById('doctorEditApptId').value = a.id;
+    document.getElementById('doctorEditApptDate').value = a.appointment_date;
+    document.getElementById('doctorEditApptTime').value = (a.appointment_time || '').slice(0, 5);
+    document.getElementById('doctorEditApptType').value = a.type || 'CONSULTATION';
+    document.getElementById('doctorEditApptDuration').value = a.duration || 30;
+    document.getElementById('doctorEditApptReason').value = a.reason || '';
+    new bootstrap.Modal(document.getElementById('doctorEditApptModal')).show();
+}
+
+async function submitDoctorEditAppt() {
+    const id = document.getElementById('doctorEditApptId').value;
+    const data = {
+        appointment_date: document.getElementById('doctorEditApptDate').value,
+        appointment_time: document.getElementById('doctorEditApptTime').value,
+        type: document.getElementById('doctorEditApptType').value,
+        duration: document.getElementById('doctorEditApptDuration').value,
+        reason: document.getElementById('doctorEditApptReason').value,
+    };
+    if (!data.appointment_date || !data.appointment_time) {
+        showToast('Date and time are required.', 'error');
+        return;
+    }
+    const result = await apiRequest(`/doctor/appointments/${id}/edit`, 'POST', data);
+    if (result.success) {
+        showToast(result.message || 'Appointment updated.', 'success');
+        bootstrap.Modal.getInstance(document.getElementById('doctorEditApptModal')).hide();
+        setTimeout(() => location.reload(), 700);
+    }
+}
+
+async function doctorCancelAppt(apptId) {
+    showConfirm('Cancel this appointment? The parent will be notified.', async () => {
+        const result = await apiRequest(`/doctor/appointments/${apptId}/cancel`, 'POST', { reason: 'Cancelled by doctor' });
+        if (result.success) { showToast(result.message || 'Appointment cancelled.', 'success'); setTimeout(() => location.reload(), 700); }
+    });
 }
 
 async function updateStatus(id, status) {
