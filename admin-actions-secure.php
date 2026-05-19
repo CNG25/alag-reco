@@ -921,6 +921,9 @@ function handleUpdateUserProfile($conn) {
     $emergency_contact_phone = sanitize_input($_POST['emergency_contact_phone'] ?? '');
     $new_role = strtoupper(sanitize_input($_POST['user_type'] ?? ''));
     $new_status = strtolower(sanitize_input($_POST['status'] ?? ''));
+    // Optional new password — when present the superadmin is overriding it.
+    // Do NOT sanitize: passwords may legitimately contain HTML/special chars.
+    $new_password = isset($_POST['new_password']) ? (string) $_POST['new_password'] : '';
 
     if ($first_name === '' || $last_name === '' || $email === '') {
         echo json_encode(['success' => false, 'message' => 'First name, last name and email are required.']);
@@ -933,6 +936,21 @@ function handleUpdateUserProfile($conn) {
     if (strlen($first_name) > 50 || strlen($last_name) > 50 || strlen($email) > 100) {
         echo json_encode(['success' => false, 'message' => 'Name/email is too long.']);
         return;
+    }
+
+    // Validate the new password if one was provided. Empty string = keep existing.
+    if ($new_password !== '') {
+        if (strlen($new_password) < 8 || strlen($new_password) > 128) {
+            echo json_encode(['success' => false, 'message' => 'Password must be between 8 and 128 characters.']);
+            return;
+        }
+        if (!preg_match('/[A-Z]/', $new_password)
+            || !preg_match('/[a-z]/', $new_password)
+            || !preg_match('/[0-9]/', $new_password)
+            || !preg_match('/[!@#$%^&*()_+\-=\[\]{}|;:,.<>?]/', $new_password)) {
+            echo json_encode(['success' => false, 'message' => 'Password must contain upper, lower, digit, and symbol.']);
+            return;
+        }
     }
 
     $allowed_roles = ['PARENT', 'DOCTOR', 'DOCTOR_OWNER', 'ADMIN', 'SUPERADMIN'];
@@ -996,12 +1014,41 @@ function handleUpdateUserProfile($conn) {
         return;
     }
 
+    $password_changed = false;
+    if ($new_password !== '') {
+        $hashed = password_hash($new_password, PASSWORD_DEFAULT);
+        $pwd_stmt = mysqli_prepare(
+            $conn,
+            "UPDATE users
+                SET password = ?,
+                    password_reset_token = NULL,
+                    password_reset_expires = NULL,
+                    force_password_change = 1,
+                    login_attempts = 0,
+                    locked_until = NULL
+              WHERE id = ?"
+        );
+        if (!$pwd_stmt) {
+            error_log('handleUpdateUserProfile password prepare failed: ' . mysqli_error($conn));
+            echo json_encode(['success' => false, 'message' => 'Failed to update password.']);
+            return;
+        }
+        mysqli_stmt_bind_param($pwd_stmt, "si", $hashed, $user_id);
+        if (!mysqli_stmt_execute($pwd_stmt)) {
+            error_log('handleUpdateUserProfile password update failed: ' . mysqli_stmt_error($pwd_stmt));
+            echo json_encode(['success' => false, 'message' => 'Failed to update password.']);
+            return;
+        }
+        $password_changed = true;
+    }
+
     // Audit log
     $details = "Updated user profile for {$target['first_name']} {$target['last_name']} (id={$user_id})";
     $changes = [];
     if ($current_role !== $new_role) $changes[] = "role $current_role→$new_role";
     if ($current_status !== $new_status) $changes[] = "status $current_status→$new_status";
     if (strtolower($email) !== strtolower($target['email'])) $changes[] = "email changed";
+    if ($password_changed) $changes[] = "password reset";
     if (!empty($changes)) $details .= ' [' . implode(', ', $changes) . ']';
     $ip_address = $_SERVER['REMOTE_ADDR'] ?? '';
     $log = mysqli_prepare($conn, "INSERT INTO activity_logs (user_id, action, details, ip_address) VALUES (?, 'UPDATE', ?, ?)");
